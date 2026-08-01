@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { runAudit } from "../index";
 import { ConfigSchema } from "../types";
+import { computeSimilarity, normalizeASTBody } from "../ast";
 
 describe("arch-guard Audit Engine", () => {
   it("validates config schema correctly", () => {
@@ -18,5 +19,16 @@ describe("arch-guard Audit Engine", () => {
     });
     expect(result.passed).toBe(true);
     expect(result.violations).toHaveLength(0);
+  });
+
+  it("computes AST similarity correctly for duplicate functions", () => {
+    const fn1 = "function formatDate(d) { return d.toISOString().split('T')[0]; }";
+    const fn2 = "function formatDateString(dateVal) { return dateVal.toISOString().split('T')[0]; }";
+
+    const norm1 = normalizeASTBody(fn1);
+    const norm2 = normalizeASTBody(fn2);
+
+    const similarity = computeSimilarity(norm1, norm2);
+    expect(similarity).toBeGreaterThan(0.8);
   });
 });

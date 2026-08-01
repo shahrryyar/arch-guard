@@ -64,45 +64,113 @@ import { globSync } from "glob";
 import * as path2 from "path";
 
 // src/ast.ts
+import { parseSync } from "@swc/core";
 import * as fs2 from "fs";
 function extractImports(filePath) {
   if (!fs2.existsSync(filePath)) return [];
   const code = fs2.readFileSync(filePath, "utf-8");
-  const lines = code.split("\n");
   const imports = [];
-  const importRegex = /(?:import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|require\(['"]([^'"]+)['"]\))/g;
-  lines.forEach((lineText, index) => {
-    let match;
-    while ((match = importRegex.exec(lineText)) !== null) {
-      const spec = match[1] || match[2];
-      if (spec) {
-        imports.push({ specifier: spec, line: index + 1 });
+  try {
+    const ast = parseSync(code, {
+      syntax: filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? "ecmascript" : "typescript",
+      tsx: filePath.endsWith(".tsx") || filePath.endsWith(".jsx"),
+      target: "es2022"
+    });
+    const lines = code.split("\n");
+    for (const item of ast.body) {
+      if (item.type === "ImportDeclaration") {
+        const specifier = item.source.value;
+        const line = getLineFromSpan(item.span.start, code);
+        imports.push({ specifier, line });
       }
     }
-  });
+  } catch {
+    const lines = code.split("\n");
+    const importRegex = /(?:import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|require\(['"]([^'"]+)['"]\))/g;
+    lines.forEach((lineText, index) => {
+      let match;
+      while ((match = importRegex.exec(lineText)) !== null) {
+        const spec = match[1] || match[2];
+        if (spec) imports.push({ specifier: spec, line: index + 1 });
+      }
+    });
+  }
   return imports;
 }
 function extractFunctions(filePath) {
   if (!fs2.existsSync(filePath)) return [];
   const code = fs2.readFileSync(filePath, "utf-8");
-  const lines = code.split("\n");
   const functions = [];
-  const fnRegex = /(?:function\s+([a-zA-Z0-9_$]+)|const\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)/g;
-  lines.forEach((lineText, index) => {
-    let match;
-    while ((match = fnRegex.exec(lineText)) !== null) {
-      const name = match[1] || match[2];
-      if (name) {
-        const bodySnippet = lineText.trim().replace(/\s+/g, " ");
-        functions.push({
-          name,
-          bodyNormalized: bodySnippet,
-          line: index + 1
-        });
+  try {
+    const ast = parseSync(code, {
+      syntax: filePath.endsWith(".tsx") || filePath.endsWith(".jsx") ? "ecmascript" : "typescript",
+      tsx: filePath.endsWith(".tsx") || filePath.endsWith(".jsx"),
+      target: "es2022"
+    });
+    for (const item of ast.body) {
+      if (item.type === "FunctionDeclaration" && item.identifier.value) {
+        const name = item.identifier.value;
+        const line = getLineFromSpan(item.span.start, code);
+        const rawCode = code.slice(item.span.start, item.span.end);
+        const normalizedTokens = normalizeASTBody(rawCode);
+        functions.push({ name, normalizedTokens, rawCode, line });
+      } else if (item.type === "ExportDeclaration" && item.declaration.type === "FunctionDeclaration" && item.declaration.identifier?.value) {
+        const name = item.declaration.identifier.value;
+        const line = getLineFromSpan(item.span.start, code);
+        const rawCode = code.slice(item.span.start, item.span.end);
+        const normalizedTokens = normalizeASTBody(rawCode);
+        functions.push({ name, normalizedTokens, rawCode, line });
       }
     }
-  });
+  } catch {
+    const lines = code.split("\n");
+    const fnRegex = /(?:function\s+([a-zA-Z0-9_$]+)|const\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)/g;
+    lines.forEach((lineText, index) => {
+      let match;
+      while ((match = fnRegex.exec(lineText)) !== null) {
+        const name = match[1] || match[2];
+        if (name) {
+          functions.push({
+            name,
+            normalizedTokens: normalizeASTBody(lineText),
+            rawCode: lineText,
+            line: index + 1
+          });
+        }
+      }
+    });
+  }
   return functions;
+}
+function normalizeASTBody(code) {
+  return code.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "").replace(/(["'])(?:(?=(\\?))\2[\s\S])*?\1/g, '"STR"').replace(/\b\d+\b/g, "NUM").replace(/\b(let|const|var)\s+([a-zA-Z0-9_$]+)/g, "$1 VAR").replace(/\s+/g, "");
+}
+function computeSimilarity(str1, str2) {
+  if (str1 === str2) return 1;
+  if (str1.length < 2 || str2.length < 2) return 0;
+  const bigrams1 = getBigrams(str1);
+  const bigrams2 = getBigrams(str2);
+  let intersection = 0;
+  for (const b of bigrams1) {
+    if (bigrams2.has(b)) {
+      intersection++;
+    }
+  }
+  return 2 * intersection / (bigrams1.size + bigrams2.size);
+}
+function getBigrams(str) {
+  const set = /* @__PURE__ */ new Set();
+  for (let i = 0; i < str.length - 1; i++) {
+    set.add(str.slice(i, i + 2));
+  }
+  return set;
+}
+function getLineFromSpan(startPos, code) {
+  let line = 1;
+  for (let i = 0; i < Math.min(startPos, code.length); i++) {
+    if (code[i] === "\n") line++;
+  }
+  return line;
 }
 
 // src/engine/boundaries.ts
@@ -229,6 +297,7 @@ function checkDuplicateUtilities(files, config, cwd = process.cwd()) {
   if (!dupConfig || !dupConfig.enabled) {
     return violations;
   }
+  const threshold = dupConfig.similarityThreshold ?? 0.85;
   const referenceFunctions = [];
   for (const pattern of dupConfig.scanPaths) {
     const matched = globSync2(`${pattern}/**/*.{ts,js,tsx,jsx}`, { cwd, nodir: true });
@@ -236,7 +305,9 @@ function checkDuplicateUtilities(files, config, cwd = process.cwd()) {
       const absFile = path4.resolve(cwd, relFile);
       const fns = extractFunctions(absFile);
       for (const fn of fns) {
-        referenceFunctions.push({ file: relFile, fn });
+        if (fn.normalizedTokens.length > 30) {
+          referenceFunctions.push({ file: relFile, fn });
+        }
       }
     }
   }
@@ -246,15 +317,20 @@ function checkDuplicateUtilities(files, config, cwd = process.cwd()) {
     const absFile = path4.resolve(cwd, relFile);
     const fns = extractFunctions(absFile);
     for (const targetFn of fns) {
+      if (targetFn.normalizedTokens.length <= 30) continue;
       for (const ref of referenceFunctions) {
-        if (targetFn.name === ref.fn.name && targetFn.name.length > 2) {
+        const isNameMatch = targetFn.name === ref.fn.name && targetFn.name.length > 2;
+        const similarity = computeSimilarity(targetFn.normalizedTokens, ref.fn.normalizedTokens);
+        if (isNameMatch || similarity >= threshold) {
+          const matchType = isNameMatch ? "duplicate name" : `${(similarity * 100).toFixed(0)}% AST similarity`;
           violations.push({
             rule: "duplicate",
             severity: "warning",
             file: relFile,
             line: targetFn.line,
-            message: dupConfig.message || `AI generated a duplicate function "${targetFn.name}" in ${relFile}. Existing utility function found at ${ref.file}:${ref.fn.line}.`
+            message: dupConfig.message || `AI generated function "${targetFn.name}" in ${relFile} matches existing utility "${ref.fn.name}" in ${ref.file}:${ref.fn.line} (${matchType}). Reuse existing utility instead of reinventing it.`
           });
+          break;
         }
       }
     }
