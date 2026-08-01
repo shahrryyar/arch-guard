@@ -25,6 +25,10 @@
     "typescript",
     "ast"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shahrryyar/arch-guard.git"
+  },
   "author": "",
   "license": "ISC",
   "dependencies": {
