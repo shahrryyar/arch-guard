@@ -92,11 +92,31 @@ function loadConfig(cwd = process.cwd()) {
 
 // src/engine/boundaries.ts
 var import_glob = require("glob");
-var path2 = __toESM(require("path"));
+var path3 = __toESM(require("path"));
 
 // src/ast.ts
 var import_core = require("@swc/core");
 var fs2 = __toESM(require("fs"));
+var path2 = __toESM(require("path"));
+function resolveFileWithExtensions(basePath) {
+  if (fs2.existsSync(basePath) && fs2.statSync(basePath).isFile()) {
+    return path2.normalize(basePath);
+  }
+  const extensions = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+  for (const ext of extensions) {
+    const candidate = `${basePath}${ext}`;
+    if (fs2.existsSync(candidate) && fs2.statSync(candidate).isFile()) {
+      return path2.normalize(candidate);
+    }
+  }
+  for (const ext of extensions) {
+    const candidate = path2.join(basePath, `index${ext}`);
+    if (fs2.existsSync(candidate) && fs2.statSync(candidate).isFile()) {
+      return path2.normalize(candidate);
+    }
+  }
+  return null;
+}
 function extractImports(filePath) {
   if (!fs2.existsSync(filePath)) return [];
   const code = fs2.readFileSync(filePath, "utf-8");
@@ -107,9 +127,16 @@ function extractImports(filePath) {
       tsx: filePath.endsWith(".tsx") || filePath.endsWith(".jsx"),
       target: "es2022"
     });
-    const lines = code.split("\n");
     for (const item of ast.body) {
       if (item.type === "ImportDeclaration") {
+        const specifier = item.source.value;
+        const line = getLineFromSpan(item.span.start, code);
+        imports.push({ specifier, line });
+      } else if (item.type === "ExportNamedDeclaration" && item.source) {
+        const specifier = item.source.value;
+        const line = getLineFromSpan(item.span.start, code);
+        imports.push({ specifier, line });
+      } else if (item.type === "ExportAllDeclaration" && item.source) {
         const specifier = item.source.value;
         const line = getLineFromSpan(item.span.start, code);
         imports.push({ specifier, line });
@@ -138,8 +165,8 @@ function extractFunctions(filePath) {
       tsx: filePath.endsWith(".tsx") || filePath.endsWith(".jsx"),
       target: "es2022"
     });
-    for (const item of ast.body) {
-      if (item.type === "FunctionDeclaration" && item.identifier.value) {
+    const visit = (item) => {
+      if (item.type === "FunctionDeclaration" && item.identifier?.value) {
         const name = item.identifier.value;
         const line = getLineFromSpan(item.span.start, code);
         const rawCode = code.slice(item.span.start, item.span.end);
@@ -152,7 +179,8 @@ function extractFunctions(filePath) {
         const normalizedTokens = normalizeASTBody(rawCode);
         functions.push({ name, normalizedTokens, rawCode, line });
       }
-    }
+    };
+    ast.body.forEach(visit);
   } catch {
     const lines = code.split("\n");
     const fnRegex = /(?:function\s+([a-zA-Z0-9_$]+)|const\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)/g;
@@ -174,11 +202,11 @@ function extractFunctions(filePath) {
   return functions;
 }
 function normalizeASTBody(code) {
-  return code.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "").replace(/(["'])(?:(?=(\\?))\2[\s\S])*?\1/g, '"STR"').replace(/\b\d+\b/g, "NUM").replace(/\b(let|const|var)\s+([a-zA-Z0-9_$]+)/g, "$1 VAR").replace(/\s+/g, "");
+  return code.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "").replace(/(["'])(?:(?=(\\?))\2[\s\S])*?\1/g, '"_STR_"').replace(/\b\d+(\.\d+)?\b/g, "_NUM_").replace(/\b(const|let|var|function|return|if|else|for|while|await|async|export|import)\b/g, "$1").replace(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g, "_ID_").replace(/\s+/g, "");
 }
 function computeSimilarity(str1, str2) {
   if (str1 === str2) return 1;
-  if (str1.length < 2 || str2.length < 2) return 0;
+  if (str1.length < 10 || str2.length < 10) return 0;
   const bigrams1 = getBigrams(str1);
   const bigrams2 = getBigrams(str2);
   let intersection = 0;
@@ -214,18 +242,19 @@ function checkBoundaries(files, config, cwd = process.cwd()) {
   const layerFileMap = /* @__PURE__ */ new Map();
   for (const [layerName, pattern] of Object.entries(layers)) {
     const matchedFiles = (0, import_glob.globSync)(pattern, { cwd, nodir: true }).map(
-      (f) => path2.resolve(cwd, f)
+      (f) => path3.normalize(path3.resolve(cwd, f))
     );
     layerFileMap.set(layerName, new Set(matchedFiles));
   }
   const getLayerForFile = (absPath) => {
+    const normalized = path3.normalize(absPath);
     for (const [layerName, set] of layerFileMap.entries()) {
-      if (set.has(absPath)) return layerName;
+      if (set.has(normalized)) return layerName;
     }
     return void 0;
   };
   for (const relativeFilePath of files) {
-    const absFilePath = path2.resolve(cwd, relativeFilePath);
+    const absFilePath = path3.normalize(path3.resolve(cwd, relativeFilePath));
     const sourceLayer = getLayerForFile(absFilePath);
     if (!sourceLayer) continue;
     const applicableRules = rules.boundaries.filter(
@@ -236,7 +265,8 @@ function checkBoundaries(files, config, cwd = process.cwd()) {
     for (const imp of imports) {
       let resolvedTarget = null;
       if (imp.specifier.startsWith(".")) {
-        resolvedTarget = path2.resolve(path2.dirname(absFilePath), imp.specifier);
+        const rawTarget = path3.resolve(path3.dirname(absFilePath), imp.specifier);
+        resolvedTarget = resolveFileWithExtensions(rawTarget);
       } else {
         for (const [layerName, set] of layerFileMap.entries()) {
           for (const f of set) {
@@ -268,27 +298,34 @@ function checkBoundaries(files, config, cwd = process.cwd()) {
 }
 
 // src/engine/circular.ts
-var path3 = __toESM(require("path"));
+var import_glob2 = require("glob");
+var path4 = __toESM(require("path"));
 function checkCircularDependencies(files, config, cwd = process.cwd()) {
   const violations = [];
   if (config.rules.circularDependencies?.enabled === false) {
     return violations;
   }
+  const allWorkspaceFiles = (0, import_glob2.globSync)("src/**/*.{ts,js,tsx,jsx}", { cwd, nodir: true }).map(
+    (f) => path4.normalize(path4.resolve(cwd, f))
+  );
   const adj = /* @__PURE__ */ new Map();
-  for (const relFile of files) {
-    const absFile = path3.resolve(cwd, relFile);
+  for (const absFile of allWorkspaceFiles) {
     const imports = extractImports(absFile);
     const targets = [];
     for (const imp of imports) {
       if (imp.specifier.startsWith(".")) {
-        const absTarget = path3.resolve(path3.dirname(absFile), imp.specifier);
-        targets.push(absTarget);
+        const rawTarget = path4.resolve(path4.dirname(absFile), imp.specifier);
+        const resolved = resolveFileWithExtensions(rawTarget);
+        if (resolved) {
+          targets.push(resolved);
+        }
       }
     }
     adj.set(absFile, targets);
   }
   const visited = /* @__PURE__ */ new Set();
   const inStack = /* @__PURE__ */ new Set();
+  const reportedCycles = /* @__PURE__ */ new Set();
   const dfs = (node, stack) => {
     visited.add(node);
     inStack.add(node);
@@ -299,13 +336,18 @@ function checkCircularDependencies(files, config, cwd = process.cwd()) {
         dfs(neighbor, stack);
       } else if (inStack.has(neighbor)) {
         const cycleStartIndex = stack.indexOf(neighbor);
-        const cycle = stack.slice(cycleStartIndex).map((f) => path3.relative(cwd, f));
-        violations.push({
-          rule: "circular",
-          severity: config.rules.circularDependencies?.severity || "error",
-          file: path3.relative(cwd, node),
-          message: `Circular dependency detected: ${cycle.join(" -> ")} -> ${path3.relative(cwd, neighbor)}`
-        });
+        const cycleNodes = stack.slice(cycleStartIndex);
+        const cycleKey = cycleNodes.sort().join("->");
+        if (!reportedCycles.has(cycleKey)) {
+          reportedCycles.add(cycleKey);
+          const cycleRelPaths = stack.slice(cycleStartIndex).map((f) => path4.relative(cwd, f));
+          violations.push({
+            rule: "circular",
+            severity: config.rules.circularDependencies?.severity || "error",
+            file: path4.relative(cwd, node),
+            message: `Circular dependency detected: ${cycleRelPaths.join(" -> ")} -> ${path4.relative(cwd, neighbor)}`
+          });
+        }
       }
     }
     stack.pop();
@@ -320,8 +362,8 @@ function checkCircularDependencies(files, config, cwd = process.cwd()) {
 }
 
 // src/engine/duplicates.ts
-var import_glob2 = require("glob");
-var path4 = __toESM(require("path"));
+var import_glob3 = require("glob");
+var path5 = __toESM(require("path"));
 function checkDuplicateUtilities(files, config, cwd = process.cwd()) {
   const violations = [];
   const dupConfig = config.rules.duplicateUtilities;
@@ -331,9 +373,9 @@ function checkDuplicateUtilities(files, config, cwd = process.cwd()) {
   const threshold = dupConfig.similarityThreshold ?? 0.85;
   const referenceFunctions = [];
   for (const pattern of dupConfig.scanPaths) {
-    const matched = (0, import_glob2.globSync)(`${pattern}/**/*.{ts,js,tsx,jsx}`, { cwd, nodir: true });
+    const matched = (0, import_glob3.globSync)(`${pattern}/**/*.{ts,js,tsx,jsx}`, { cwd, nodir: true });
     for (const relFile of matched) {
-      const absFile = path4.resolve(cwd, relFile);
+      const absFile = path5.resolve(cwd, relFile);
       const fns = extractFunctions(absFile);
       for (const fn of fns) {
         if (fn.normalizedTokens.length > 30) {
@@ -345,7 +387,7 @@ function checkDuplicateUtilities(files, config, cwd = process.cwd()) {
   for (const relFile of files) {
     const isReferenceFile = dupConfig.scanPaths.some((p) => relFile.startsWith(p));
     if (isReferenceFile) continue;
-    const absFile = path4.resolve(cwd, relFile);
+    const absFile = path5.resolve(cwd, relFile);
     const fns = extractFunctions(absFile);
     for (const targetFn of fns) {
       if (targetFn.normalizedTokens.length <= 30) continue;
@@ -370,11 +412,11 @@ function checkDuplicateUtilities(files, config, cwd = process.cwd()) {
 }
 
 // src/index.ts
-var import_glob3 = require("glob");
+var import_glob4 = require("glob");
 function runAudit(options = {}) {
   const cwd = options.cwd || process.cwd();
   const config = options.config || loadConfig(cwd);
-  const scannedFiles = options.files && options.files.length > 0 ? options.files : (0, import_glob3.globSync)("src/**/*.{ts,js,tsx,jsx}", { cwd, nodir: true });
+  const scannedFiles = options.files && options.files.length > 0 ? options.files : (0, import_glob4.globSync)("src/**/*.{ts,js,tsx,jsx}", { cwd, nodir: true });
   const violations = [
     ...checkBoundaries(scannedFiles, config, cwd),
     ...checkCircularDependencies(scannedFiles, config, cwd),
@@ -389,7 +431,7 @@ function runAudit(options = {}) {
 }
 
 // src/cli.ts
-var path5 = __toESM(require("path"));
+var path6 = __toESM(require("path"));
 var fs3 = __toESM(require("fs"));
 function runCLI(args) {
   const program = new import_commander.Command();
@@ -400,7 +442,7 @@ function runCLI(args) {
         const diffOutput = (0, import_child_process.execSync)(`git diff --name-only ${options.diff}...HEAD`, {
           encoding: "utf-8"
         });
-        targetFiles = diffOutput.split("\n").map((f) => f.trim()).filter((f) => f.length > 0 && fs3.existsSync(path5.resolve(process.cwd(), f)));
+        targetFiles = diffOutput.split("\n").map((f) => f.trim()).filter((f) => f.length > 0 && fs3.existsSync(path6.resolve(process.cwd(), f)));
       } catch (err) {
         console.error(`\x1B[31m\u274C Git diff failed for target branch "${options.diff}": ${err instanceof Error ? err.message : String(err)}\x1B[0m`);
         process.exit(1);
@@ -410,7 +452,7 @@ function runCLI(args) {
         const stagedOutput = (0, import_child_process.execSync)("git diff --staged --name-only", {
           encoding: "utf-8"
         });
-        targetFiles = stagedOutput.split("\n").map((f) => f.trim()).filter((f) => f.length > 0 && fs3.existsSync(path5.resolve(process.cwd(), f)));
+        targetFiles = stagedOutput.split("\n").map((f) => f.trim()).filter((f) => f.length > 0 && fs3.existsSync(path6.resolve(process.cwd(), f)));
       } catch (err) {
         console.error(`\x1B[31m\u274C Git staged diff failed: ${err instanceof Error ? err.message : String(err)}\x1B[0m`);
         process.exit(1);

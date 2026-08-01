@@ -10,7 +10,7 @@ import {
   checkDuplicateUtilities,
   loadConfig,
   runAudit
-} from "./chunk-AX7JDKJU.mjs";
+} from "./chunk-ENFDTHD5.mjs";
 export {
   BoundaryRuleSchema,
   CircularDependencyRuleSchema,

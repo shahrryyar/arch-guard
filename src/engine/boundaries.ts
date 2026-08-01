@@ -1,7 +1,7 @@
 import { globSync } from "glob";
 import * as path from "path";
 import type { ArchGuardConfig, Violation } from "../types";
-import { extractImports } from "../ast";
+import { extractImports, resolveFileWithExtensions } from "../ast";
 
 export function checkBoundaries(
   files: string[],
@@ -15,24 +15,25 @@ export function checkBoundaries(
     return violations;
   }
 
-  // Pre-resolve layer file maps
+  // Pre-resolve layer file maps to normalized absolute paths
   const layerFileMap = new Map<string, Set<string>>();
   for (const [layerName, pattern] of Object.entries(layers)) {
     const matchedFiles = globSync(pattern, { cwd, nodir: true }).map((f) =>
-      path.resolve(cwd, f)
+      path.normalize(path.resolve(cwd, f))
     );
     layerFileMap.set(layerName, new Set(matchedFiles));
   }
 
   const getLayerForFile = (absPath: string): string | undefined => {
+    const normalized = path.normalize(absPath);
     for (const [layerName, set] of layerFileMap.entries()) {
-      if (set.has(absPath)) return layerName;
+      if (set.has(normalized)) return layerName;
     }
     return undefined;
   };
 
   for (const relativeFilePath of files) {
-    const absFilePath = path.resolve(cwd, relativeFilePath);
+    const absFilePath = path.normalize(path.resolve(cwd, relativeFilePath));
     const sourceLayer = getLayerForFile(absFilePath);
 
     if (!sourceLayer) continue;
@@ -47,9 +48,10 @@ export function checkBoundaries(
     for (const imp of imports) {
       let resolvedTarget: string | null = null;
       if (imp.specifier.startsWith(".")) {
-        resolvedTarget = path.resolve(path.dirname(absFilePath), imp.specifier);
+        const rawTarget = path.resolve(path.dirname(absFilePath), imp.specifier);
+        resolvedTarget = resolveFileWithExtensions(rawTarget);
       } else {
-        // Simple alias resolution heuristic for demo
+        // Alias / module resolution search
         for (const [layerName, set] of layerFileMap.entries()) {
           for (const f of set) {
             if (f.includes(imp.specifier)) {

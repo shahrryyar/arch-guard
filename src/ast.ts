@@ -1,5 +1,6 @@
-import { parseSync } from "@swc/core";
+import { parseSync, type ModuleItem } from "@swc/core";
 import * as fs from "fs";
+import * as path from "path";
 
 export interface ImportedSpecifier {
   specifier: string;
@@ -11,6 +12,33 @@ export interface FunctionDefinition {
   normalizedTokens: string;
   rawCode: string;
   line: number;
+}
+
+/**
+ * Resolves a module specifier to an existing absolute file path on disk, trying common extensions.
+ */
+export function resolveFileWithExtensions(basePath: string): string | null {
+  if (fs.existsSync(basePath) && fs.statSync(basePath).isFile()) {
+    return path.normalize(basePath);
+  }
+
+  const extensions = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+  for (const ext of extensions) {
+    const candidate = `${basePath}${ext}`;
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return path.normalize(candidate);
+    }
+  }
+
+  // Try index files
+  for (const ext of extensions) {
+    const candidate = path.join(basePath, `index${ext}`);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return path.normalize(candidate);
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -28,17 +56,23 @@ export function extractImports(filePath: string): ImportedSpecifier[] {
       target: "es2022",
     });
 
-    const lines = code.split("\n");
-
     for (const item of ast.body) {
       if (item.type === "ImportDeclaration") {
+        const specifier = item.source.value;
+        const line = getLineFromSpan(item.span.start, code);
+        imports.push({ specifier, line });
+      } else if (item.type === "ExportNamedDeclaration" && item.source) {
+        const specifier = item.source.value;
+        const line = getLineFromSpan(item.span.start, code);
+        imports.push({ specifier, line });
+      } else if (item.type === "ExportAllDeclaration" && item.source) {
         const specifier = item.source.value;
         const line = getLineFromSpan(item.span.start, code);
         imports.push({ specifier, line });
       }
     }
   } catch {
-    // Fallback regex parsing if syntax has partial edits
+    // Robust fallback regex parsing if AST parsing fails on partial code
     const lines = code.split("\n");
     const importRegex = /(?:import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|require\(['"]([^'"]+)['"]\))/g;
     lines.forEach((lineText, index) => {
@@ -68,8 +102,8 @@ export function extractFunctions(filePath: string): FunctionDefinition[] {
       target: "es2022",
     });
 
-    for (const item of ast.body) {
-      if (item.type === "FunctionDeclaration" && item.identifier.value) {
+    const visit = (item: ModuleItem) => {
+      if (item.type === "FunctionDeclaration" && item.identifier?.value) {
         const name = item.identifier.value;
         const line = getLineFromSpan(item.span.start, code);
         const rawCode = code.slice(item.span.start, item.span.end);
@@ -82,9 +116,10 @@ export function extractFunctions(filePath: string): FunctionDefinition[] {
         const normalizedTokens = normalizeASTBody(rawCode);
         functions.push({ name, normalizedTokens, rawCode, line });
       }
-    }
+    };
+
+    ast.body.forEach(visit);
   } catch {
-    // Fallback regex function extraction
     const lines = code.split("\n");
     const fnRegex = /(?:function\s+([a-zA-Z0-9_$]+)|const\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)/g;
     lines.forEach((lineText, index) => {
@@ -107,23 +142,24 @@ export function extractFunctions(filePath: string): FunctionDefinition[] {
 }
 
 /**
- * Normalizes code by stripping variable identifiers, string literals, and whitespace to form a structural AST fingerprint.
+ * AST token normalizer: strips variable names, literals, comments, and whitespace to build an abstract structural fingerprint.
  */
 export function normalizeASTBody(code: string): string {
   return code
     .replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "") // strip comments
-    .replace(/(["'])(?:(?=(\\?))\2[\s\S])*?\1/g, '"STR"') // normalize string literals
-    .replace(/\b\d+\b/g, "NUM") // normalize numbers
-    .replace(/\b(let|const|var)\s+([a-zA-Z0-9_$]+)/g, "$1 VAR") // normalize variable names
+    .replace(/(["'])(?:(?=(\\?))\2[\s\S])*?\1/g, '"_STR_"') // normalize strings
+    .replace(/\b\d+(\.\d+)?\b/g, "_NUM_") // normalize numbers
+    .replace(/\b(const|let|var|function|return|if|else|for|while|await|async|export|import)\b/g, "$1") // preserve keywords
+    .replace(/\b[a-zA-Z_$][a-zA-Z0-9_$]*\b/g, "_ID_") // replace remaining identifiers
     .replace(/\s+/g, ""); // strip whitespace
 }
 
 /**
- * Computes Dice Similarity Coefficient between two normalized token strings (0.0 = completely different, 1.0 = identical).
+ * Computes Dice Similarity Coefficient between two normalized token strings (0.0 to 1.0).
  */
 export function computeSimilarity(str1: string, str2: string): number {
   if (str1 === str2) return 1.0;
-  if (str1.length < 2 || str2.length < 2) return 0.0;
+  if (str1.length < 10 || str2.length < 10) return 0.0;
 
   const bigrams1 = getBigrams(str1);
   const bigrams2 = getBigrams(str2);

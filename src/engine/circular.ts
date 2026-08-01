@@ -1,6 +1,7 @@
+import { globSync } from "glob";
 import * as path from "path";
 import type { ArchGuardConfig, Violation } from "../types";
-import { extractImports } from "../ast";
+import { extractImports, resolveFileWithExtensions } from "../ast";
 
 export function checkCircularDependencies(
   files: string[],
@@ -12,25 +13,33 @@ export function checkCircularDependencies(
     return violations;
   }
 
+  // Find all source files across the project to build full import graph
+  const allWorkspaceFiles = globSync("src/**/*.{ts,js,tsx,jsx}", { cwd, nodir: true }).map((f) =>
+    path.normalize(path.resolve(cwd, f))
+  );
+
   const adj = new Map<string, string[]>();
 
-  for (const relFile of files) {
-    const absFile = path.resolve(cwd, relFile);
+  for (const absFile of allWorkspaceFiles) {
     const imports = extractImports(absFile);
     const targets: string[] = [];
 
     for (const imp of imports) {
       if (imp.specifier.startsWith(".")) {
-        const absTarget = path.resolve(path.dirname(absFile), imp.specifier);
-        targets.push(absTarget);
+        const rawTarget = path.resolve(path.dirname(absFile), imp.specifier);
+        const resolved = resolveFileWithExtensions(rawTarget);
+        if (resolved) {
+          targets.push(resolved);
+        }
       }
     }
     adj.set(absFile, targets);
   }
 
-  // Simple cycle detection via DFS
+  // Tarjan / DFS cycle detection
   const visited = new Set<string>();
   const inStack = new Set<string>();
+  const reportedCycles = new Set<string>();
 
   const dfs = (node: string, stack: string[]) => {
     visited.add(node);
@@ -43,13 +52,19 @@ export function checkCircularDependencies(
         dfs(neighbor, stack);
       } else if (inStack.has(neighbor)) {
         const cycleStartIndex = stack.indexOf(neighbor);
-        const cycle = stack.slice(cycleStartIndex).map((f) => path.relative(cwd, f));
-        violations.push({
-          rule: "circular",
-          severity: config.rules.circularDependencies?.severity || "error",
-          file: path.relative(cwd, node),
-          message: `Circular dependency detected: ${cycle.join(" -> ")} -> ${path.relative(cwd, neighbor)}`,
-        });
+        const cycleNodes = stack.slice(cycleStartIndex);
+        const cycleKey = cycleNodes.sort().join("->");
+
+        if (!reportedCycles.has(cycleKey)) {
+          reportedCycles.add(cycleKey);
+          const cycleRelPaths = stack.slice(cycleStartIndex).map((f) => path.relative(cwd, f));
+          violations.push({
+            rule: "circular",
+            severity: config.rules.circularDependencies?.severity || "error",
+            file: path.relative(cwd, node),
+            message: `Circular dependency detected: ${cycleRelPaths.join(" -> ")} -> ${path.relative(cwd, neighbor)}`,
+          });
+        }
       }
     }
 
