@@ -5,9 +5,7 @@
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.ts",
-  "bin": {
-    "arch-guard": "./bin/arch-guard.js"
-  },
+  "bin": "./bin/arch-guard.js",
   "files": [
     "dist",
     "bin"
