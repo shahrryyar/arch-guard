@@ -1,0 +1,27 @@
+{
+  "version": "1.0",
+  "layers": {
+    "presentation": "src/components/**/*",
+    "services": "src/services/**/*",
+    "db": "src/db/**/*",
+    "utils": "src/utils/**/*"
+  },
+  "rules": {
+    "boundaries": [
+      {
+        "from": "presentation",
+        "disallowImportFrom": ["db"],
+        "message": "UI components cannot import DB models directly!"
+      }
+    ],
+    "duplicateUtilities": {
+      "enabled": true,
+      "scanPaths": ["src/utils"],
+      "similarityThreshold": 0.85
+    },
+    "circularDependencies": {
+      "enabled": true,
+      "severity": "error"
+    }
+  }
+}
