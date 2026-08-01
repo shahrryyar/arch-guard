@@ -13,14 +13,16 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Fetch all history for git diff comparison
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20.x
 
-      - name: Install arch-guard
+      - name: Install dependencies
         run: npm install -g arch-guard
 
-      - name: Run arch-guard Audit
-        run: arch-guard --format github
+      - name: Run arch-guard Audit on PR Diff
+        run: arch-guard --diff origin/main --format github

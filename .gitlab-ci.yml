@@ -1,0 +1,13 @@
+image: node:20
+
+stages:
+  - lint
+
+arch_guard:
+  stage: lint
+  script:
+    - npm install -g arch-guard
+    - arch-guard --diff origin/main
+  only:
+    - merge_requests
+    - main
